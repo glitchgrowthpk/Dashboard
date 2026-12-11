@@ -1,0 +1,36 @@
+rules_version = '2';
+
+// Glitch Marketing Intelligence
+// People sign in with Google. Only addresses listed in /users (and not archived) get in.
+// The importer writes with the project owner's Google credentials, which bypass these rules,
+// so the website itself can never change revenue, spend or connector status.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function email() { return request.auth.token.email.lower(); }
+    function signedIn() { return request.auth != null && request.auth.token.email_verified == true; }
+    function profile() { return get(/databases/$(database)/documents/users/$(email())).data; }
+    function isUser() { return signedIn() && exists(/databases/$(database)/documents/users/$(email())) && profile().status != 'archived'; }
+    function isAdmin() { return isUser() && profile().role in ['Admin', 'Super Admin']; }
+    function isSuper() { return isUser() && profile().role == 'Super Admin'; }
+
+    match /users/{userId} {
+      allow get: if signedIn() && (userId == email() || isAdmin());
+      allow list: if isAdmin();
+      // Admins manage Viewers and Managers. Only a Super Admin can create or change Admins and Super Admins.
+      allow create: if isSuper() || (isAdmin() && request.resource.data.role in ['Viewer', 'Manager']);
+      allow update: if isSuper() || (isAdmin() && resource.data.role in ['Viewer', 'Manager'] && request.resource.data.role in ['Viewer', 'Manager']);
+      allow delete: if isSuper();
+    }
+    match /games/{gameKey} { allow read: if isUser(); allow write: if isAdmin(); }
+    match /teams/{teamId} { allow read: if isUser(); allow write: if isAdmin(); }
+    match /daily/{docId} { allow read: if isUser(); allow write: if false; }
+    match /sync/{sourceId} { allow read: if isUser(); allow write: if false; }
+    match /report_views/{viewId} {
+      allow read: if isUser();
+      allow create: if isUser() && request.resource.data.owner == email();
+      allow update: if isUser() && resource.data.owner == email() && request.resource.data.owner == email();
+      allow delete: if isUser() && (resource.data.owner == email() || isAdmin());
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    { "collectionGroup": "daily", "fieldPath": "admob", "indexes": [] },
+    { "collectionGroup": "daily", "fieldPath": "max", "indexes": [] },
+    { "collectionGroup": "daily", "fieldPath": "ads", "indexes": [] },
+    { "collectionGroup": "daily", "fieldPath": "fb", "indexes": [] }
+  ]
+}
