@@ -218,7 +218,7 @@ PAGES.crashlytics = {
       { key: 'crashes', label: 'Crash events', type: 'int', noTotal: true }, { key: 'prevVersion', label: 'Previous version', type: 'text' },
       { key: 'prevCrashFree', label: 'Previous crash-free', type: 'num', render: r => crashFreeCell({ crashFree: r.prevCrashFree }), noTotal: true, csv: r => r.prevCrashFree },
       { key: 'change', label: 'Change', type: 'num', render: changeCell, noTotal: true, csv: r => r.change }
-    ], latest, { totals: false, sort: { key: 'change', dir: 'asc' } }));
+    ], latest, { totals: false, sort: { key: 'crashFree', dir: 'asc' } }));
     const versionTable = panel('All versions', 'one row per game and version', tableHtml('crash-versions', [
       { key: 'game', label: 'Game', type: 'text' }, { key: 'version', label: 'Version', type: 'text' },
       { key: 'users', label: 'Active users (daily total)', type: 'int', total: r => r.reduce((a, x) => a + x.users, 0) },
