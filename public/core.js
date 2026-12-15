@@ -73,7 +73,7 @@ const rangeText = () => state.dateStart === state.dateEnd ? niceDate(state.dateS
 const rangeLabel = () => (PRESETS.find(p => p[0] === state.preset) || [0, 'Custom range'])[1];
 
 /* ---------- data ---------- */
-const D = { games: [], teams: [], users: [], views: [], rev: [], spend: [], fb: [], sync: {}, loaded: { start: null, end: null }, loading: false, error: '' };
+const D = { games: [], teams: [], users: [], views: [], rev: [], spend: [], fb: [], crash: [], sync: {}, loaded: { start: null, end: null }, loading: false, error: '' };
 const me = { email: '', name: '', role: 'Viewer', profile: null };
 const ROLES = ['Viewer', 'Manager', 'Admin', 'Super Admin'];
 const roleRank = r => Math.max(0, ROLES.indexOf(r));
@@ -265,12 +265,14 @@ async function loadMeta() {
 const parseRows = v => { if (!v) return []; if (Array.isArray(v)) return v; try { const a = JSON.parse(v); return Array.isArray(a) ? a : []; } catch (_) { return []; } };
 /* One Firestore document per game per day; each source owns one field of packed rows.
  * admob / max: [country, network, revenue, impressions]
- * ads:         [country, campaignId, campaignName, spend, installs, clicks, impressions, network] */
+ * ads:         [country, campaignId, campaignName, spend, installs, clicks, impressions, network]
+ * crash:       [appVersion, activeUsers, crashAffectedUsers, crashEvents] */
 function ingestDaily(doc) {
   const date = doc.date, gameKey = doc.gameKey; if (!date || !gameKey) return;
   parseRows(doc.admob).forEach(a => D.rev.push({ date, gameKey, country: a[0] || 'ZZ', source: 'AdMob', network: a[1] || 'AdMob Network', revenue: num(a[2]), impressions: num(a[3]) }));
   parseRows(doc.max).forEach(a => D.rev.push({ date, gameKey, country: a[0] || 'ZZ', source: 'MAX', network: a[1] || 'MAX', revenue: num(a[2]), impressions: num(a[3]) }));
   parseRows(doc.ads).forEach(a => D.spend.push({ date, gameKey, country: a[0] || 'ALL', campaignId: String(a[1] || ''), campaign: a[2] || String(a[1] || ''), spend: num(a[3]), installs: num(a[4]), clicks: num(a[5]), impressions: num(a[6]), network: a[7] || 'Google Ads' }));
+  parseRows(doc.crash).forEach(a => D.crash.push({ date, gameKey, version: String(a[0] || '(not set)'), users: num(a[1]), crashUsers: num(a[2]), crashes: num(a[3]) }));
   if (doc.fb) D.fb.push({ date, gameKey, adRevenue: num(doc.fb.adRevenue), iapRevenue: num(doc.fb.iapRevenue), totalRevenue: num(doc.fb.totalRevenue), activeUsers: num(doc.fb.activeUsers), newUsers: num(doc.fb.newUsers) });
 }
 /* Load any days of the selected range (and its comparison period) that are not in memory yet. */
@@ -293,7 +295,7 @@ async function ensureRange() {
 }
 async function reloadData() {
   if (DEMO) { toast('Sample data is built in, so there is nothing to reload.'); return; }
-  D.rev.length = 0; D.spend.length = 0; D.fb.length = 0; D.loaded = { start: null, end: null };
+  D.rev.length = 0; D.spend.length = 0; D.fb.length = 0; D.crash.length = 0; D.loaded = { start: null, end: null };
   try { await loadMeta(); } catch (e) { D.error = 'Could not load settings: ' + (e.message || e); }
   await ensureRange();
   toast('Data reloaded from Firestore.');

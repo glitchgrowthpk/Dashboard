@@ -170,7 +170,7 @@ function importGoogleAds_(reg, start, end) {
 
 /* ---------- Firebase / Google Analytics ---------- */
 function importGa4_(reg, start, end) {
-  const acc = {}, unknown = {}, failed = [], props = ga4Properties_(); let records = 0;
+  const acc = {}, crash = {}, unknown = {}, failed = [], crashFailed = [], props = ga4Properties_(); let records = 0;
   props.forEach(function (prop) {
     const limit = 100000;
     try {                                                    // one unreadable property must not stop the others
@@ -192,16 +192,43 @@ function importGa4_(reg, start, end) {
       });
       if (rows.length < limit) break;
     }
-    } catch (e) { failed.push(prop.id + ' (' + String(e.message || e).slice(0, 90) + ')'); }
+    } catch (e) { failed.push(prop.id + ' (' + String(e.message || e).slice(0, 90) + ')'); return; }
+    try { importCrashes_(reg, prop.id, start, end, crash); } catch (e) { crashFailed.push(prop.id + ' (' + String(e.message || e).slice(0, 90) + ')'); }
   });
   if (props.length && failed.length === props.length) throw new Error('No Analytics property could be read. First error: ' + failed[0]);
-  const now = new Date().toISOString(), writes = Object.keys(acc).map(function (id) {
-    const p = id.split('|'), o = acc[id]; records++;
-    return fsWrite_('daily/' + p[0] + '_' + p[1], { date: p[0], gameKey: p[1], updatedAt: now, fb: { adRevenue: round_(o.adRevenue, 4), iapRevenue: round_(o.iapRevenue, 4), totalRevenue: round_(o.totalRevenue, 4), activeUsers: o.activeUsers, newUsers: o.newUsers } }, true);
+  const now = new Date().toISOString(), ids = {};
+  Object.keys(acc).concat(Object.keys(crash)).forEach(function (id) { ids[id] = 1; });
+  const writes = Object.keys(ids).map(function (id) {
+    const p = id.split('|'), o = acc[id], data = { date: p[0], gameKey: p[1], updatedAt: now }; records++;
+    if (o) data.fb = { adRevenue: round_(o.adRevenue, 4), iapRevenue: round_(o.iapRevenue, 4), totalRevenue: round_(o.totalRevenue, 4), activeUsers: o.activeUsers, newUsers: o.newUsers };
+    if (crash[id]) data.crash = JSON.stringify(Object.keys(crash[id]).map(function (v) { return crash[id][v]; }));
+    return fsWrite_('daily/' + p[0] + '_' + p[1], data, true);
   });
   fsCommit_(writes);
   const missing = Object.keys(unknown).length, notes = [props.length + ' Analytics propert' + (props.length === 1 ? 'y' : 'ies') + ' read'];
   if (missing) notes.push(missing + ' stream(s) are not linked to a game (web streams, or run discoverGames())');
   if (failed.length) notes.push(failed.length + ' could not be read: ' + failed.slice(0, 3).join('; '));
+  if (crashFailed.length) notes.push('crash data missing for ' + crashFailed.length + ': ' + crashFailed.slice(0, 2).join('; '));
   return { records: records, note: notes.join('. ') };
+}
+
+/**
+ * Crash numbers by app version, from the app_exception events that Firebase Crashlytics logs to Analytics.
+ * crash[date|gameKey][version] = [version, activeUsers, crashAffectedUsers, crashEvents]
+ */
+function importCrashes_(reg, propertyId, start, end, crash) {
+  const url = 'https://analyticsdata.googleapis.com/v1beta/properties/' + propertyId + ':runReport';
+  const dims = [{ name: 'date' }, { name: 'streamId' }, { name: 'appVersion' }];
+  const slot = function (r) {
+    const d = r.dimensionValues || [], raw = String((d[0] || {}).value || ''), g = reg.byStream[String((d[1] || {}).value || '')];
+    if (!g) return null;
+    const id = raw.slice(0, 4) + '-' + raw.slice(4, 6) + '-' + raw.slice(6, 8) + '|' + g.gameKey;
+    const v = String((d[2] || {}).value || '(not set)'), byV = crash[id] || (crash[id] = {});
+    return byV[v] || (byV[v] = [v, 0, 0, 0]);
+  };
+  const users = googleFetch_(url, 'post', { dateRanges: [{ startDate: start, endDate: end }], dimensions: dims, metrics: [{ name: 'activeUsers' }, { name: 'crashAffectedUsers' }], limit: '100000' });
+  (users.rows || []).forEach(function (r) { const o = slot(r); if (!o) return; o[1] += Number(r.metricValues[0].value) || 0; o[2] += Number(r.metricValues[1].value) || 0; });
+  const events = googleFetch_(url, 'post', { dateRanges: [{ startDate: start, endDate: end }], dimensions: dims, metrics: [{ name: 'eventCount' }], limit: '100000',
+    dimensionFilter: { filter: { fieldName: 'eventName', stringFilter: { matchType: 'EXACT', value: 'app_exception' } } } });
+  (events.rows || []).forEach(function (r) { const o = slot(r); if (!o) return; o[3] += Number(r.metricValues[0].value) || 0; });
 }

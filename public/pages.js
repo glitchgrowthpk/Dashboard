@@ -151,6 +151,88 @@ PAGES.networks = {
   }
 };
 
+/* ---------- Crashlytics ---------- */
+/* Version strings like 1.10.2 sort after 1.9.9; anything non-numeric sorts as text. */
+function compareVersions(a, b) {
+  const pa = String(a).split(/[.\-+ ]/), pb = String(b).split(/[.\-+ ]/);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] ?? '', y = pb[i] ?? '', nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
+    if (nx && ny && Number(x) !== Number(y)) return Number(x) - Number(y);
+    if (nx !== ny) return nx ? 1 : -1;
+    if (!nx && x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+const crashFree = (users, crashUsers) => users ? Math.max(0, (users - crashUsers) / users * 100) : null;
+function crashTone(v) { return v == null ? '' : v >= 99.5 ? 'good' : v >= 98 ? 'warn' : 'bad'; }
+function crashFreeCell(r) {
+  const v = r.crashFree; if (v == null) return '<span class="faint">no users</span>';
+  const t = crashTone(v); return `<span class="tone ${t}">${t === 'good' ? '✓' : t === 'warn' ? '!' : '✕'} ${v.toFixed(2)}%</span>`;
+}
+function crashRows(start = state.dateStart, end = state.dateEnd) {
+  return memo('crash|' + start + '|' + end, () => { const gs = selectedGameSet(); return D.crash.filter(r => r.date >= start && r.date <= end && gs.has(r.gameKey)); });
+}
+function crashByVersion(rows) {
+  const m = new Map();
+  rows.forEach(r => {
+    const k = r.gameKey + '\u0001' + r.version; let o = m.get(k);
+    if (!o) m.set(k, o = { gameKey: r.gameKey, game: gameLabel(r.gameKey), platform: (gameMap.get(r.gameKey) || {}).platform || '', version: r.version, users: 0, crashUsers: 0, crashes: 0, first: r.date, last: r.date });
+    o.users += r.users; o.crashUsers += r.crashUsers; o.crashes += r.crashes;
+    if (r.date < o.first) o.first = r.date; if (r.date > o.last) o.last = r.date;
+  });
+  return [...m.values()].map(o => Object.assign(o, { crashFree: crashFree(o.users, o.crashUsers), per1k: o.users ? o.crashes / o.users * 1000 : 0 }));
+}
+PAGES.crashlytics = {
+  title: 'Crashlytics', sub: 'Crashes and crash-free users by app version, from Firebase', filters: ['team', 'game', 'platform'],
+  render() {
+    const rows = crashRows();
+    if (!D.crash.length) return '<div class="notice">No crash data yet. The importer collects it from each game\'s Firebase Analytics on its next run; to fill past days too, run backfill in the importer script.</div>';
+    if (!rows.length) return '<div class="notice">No crash data for these games and dates.</div>';
+    const sum = (list, k) => list.reduce((a, r) => a + r[k], 0);
+    const users = sum(rows, 'users'), crashUsers = sum(rows, 'crashUsers'), crashes = sum(rows, 'crashes');
+    const p = hasPrev() ? crashRows(...prevRange()) : null, pUsers = p ? sum(p, 'users') : 0;
+    const cf = crashFree(users, crashUsers), pcf = p && pUsers ? crashFree(pUsers, sum(p, 'crashUsers')) : null;
+    const versions = crashByVersion(rows);
+    const n = daysBetween(state.dateStart, state.dateEnd) + 1, sub = p ? 'vs previous ' + (n === 1 ? 'day' : n + ' days') : '';
+    const cards = '<div class="cards">' +
+      card('Crash-free users', cf == null ? 'no users' : cf.toFixed(2) + '%', pcf != null && cf != null ? deltaHtml(cf, pcf, { points: true }) : '', sub || 'averaged over the days') +
+      card('Crash events', fmtInt(crashes), p ? deltaHtml(crashes, sum(p, 'crashes'), { goodUp: false }) : '', sub) +
+      card('Crash-affected users', fmtInt(crashUsers), p ? deltaHtml(crashUsers, sum(p, 'crashUsers'), { goodUp: false }) : '', 'added up day by day') +
+      card('Crashes per 1,000 users', users ? (crashes / users * 1000).toFixed(2) : '0', '', 'per daily active user') +
+      card('Versions with crashes', fmtInt(versions.filter(v => v.crashes > 0).length) + ' of ' + fmtInt(versions.length)) + '</div>';
+    // daily crash-free line
+    const byDay = new Map(); rows.forEach(r => { const o = byDay.get(r.date) || { u: 0, c: 0 }; o.u += r.users; o.c += r.crashUsers; byDay.set(r.date, o); });
+    const days = [...byDay.keys()].sort(), vals = days.map(d => crashFree(byDay.get(d).u, byDay.get(d).c) ?? 100);
+    const lo = Math.min(...vals);
+    const chart = panel('Crash-free users by day', 'share of each day\'s users with no crash', chartHtml('crash-line', { labels: days.map(niceDate), tipLabels: days, series: [{ name: 'Crash-free users', color: 'var(--s1)', values: vals }], fmt: v => v.toFixed(2) + '%', axisFmt: v => (lo > 90 ? v.toFixed(1) : fmtInt(v)) + '%', fitY: true, maxY: 100, aria: 'Crash-free users by day' }));
+    // newest version per game against the one before it
+    const perGame = new Map(); versions.filter(v => v.users > 0).forEach(v => { (perGame.get(v.gameKey) || perGame.set(v.gameKey, []).get(v.gameKey)).push(v); });
+    const latest = [...perGame.values()].map(list => {
+      list.sort((a, b) => compareVersions(b.version, a.version)); const a = list[0], b = list[1];
+      return { game: a.game, version: a.version, crashFree: a.crashFree, users: a.users, crashes: a.crashes, prevVersion: b ? b.version : '', prevCrashFree: b ? b.crashFree : null, change: b && a.crashFree != null && b.crashFree != null ? a.crashFree - b.crashFree : null };
+    });
+    const changeCell = r => r.change == null ? '<span class="faint">no earlier version</span>' : `<span class="tone ${Math.abs(r.change) < 0.05 ? '' : r.change > 0 ? 'good' : 'bad'}">${r.change > 0 ? '▲' : r.change < 0 ? '▼' : '•'} ${Math.abs(r.change).toFixed(2)} pts</span>`;
+    const latestTable = panel('Newest version of each game', 'compared with the version before it', tableHtml('crash-latest', [
+      { key: 'game', label: 'Game', type: 'text' }, { key: 'version', label: 'Newest version', type: 'text' },
+      { key: 'crashFree', label: 'Crash-free users', type: 'num', render: crashFreeCell, noTotal: true, csv: r => r.crashFree },
+      { key: 'crashes', label: 'Crash events', type: 'int', noTotal: true }, { key: 'prevVersion', label: 'Previous version', type: 'text' },
+      { key: 'prevCrashFree', label: 'Previous crash-free', type: 'num', render: r => crashFreeCell({ crashFree: r.prevCrashFree }), noTotal: true, csv: r => r.prevCrashFree },
+      { key: 'change', label: 'Change', type: 'num', render: changeCell, noTotal: true, csv: r => r.change }
+    ], latest, { totals: false, sort: { key: 'change', dir: 'asc' } }));
+    const versionTable = panel('All versions', 'one row per game and version', tableHtml('crash-versions', [
+      { key: 'game', label: 'Game', type: 'text' }, { key: 'version', label: 'Version', type: 'text' },
+      { key: 'users', label: 'Active users (daily total)', type: 'int', total: r => r.reduce((a, x) => a + x.users, 0) },
+      { key: 'crashUsers', label: 'Crash-affected users', type: 'int', total: r => r.reduce((a, x) => a + x.crashUsers, 0) },
+      { key: 'crashFree', label: 'Crash-free users', type: 'num', render: crashFreeCell, noTotal: true, csv: r => r.crashFree },
+      { key: 'crashes', label: 'Crash events', type: 'int', total: r => r.reduce((a, x) => a + x.crashes, 0) },
+      { key: 'per1k', label: 'Crashes per 1,000 users', type: 'num', render: r => r.per1k.toFixed(2), noTotal: true },
+      { key: 'first', label: 'First seen', type: 'text' }, { key: 'last', label: 'Last seen', type: 'text' }
+    ], versions, { sort: { key: 'crashes', dir: 'desc' } }));
+    return cards + chart + latestTable + versionTable +
+      '<div class="notice">These numbers come from the crash events (app_exception) that Firebase Crashlytics sends to Google Analytics, so they count crashed users and crash events by version. Crash stack traces and issue titles stay in the Firebase console, under Crashlytics.</div>';
+  }
+};
+
 /* ---------- reports ---------- */
 const REPORT_DIMS = ['date', 'week', 'month', 'game', 'platform', 'team', 'country', 'source', 'adNetwork', 'uaNetwork', 'campaign'];
 PAGES.reports = {
@@ -347,7 +429,7 @@ async function boot() {
   setPreset(PRESETS.some(p => p[0] === CFG.defaultRange) ? CFG.defaultRange : 'last30');
   if (DEMO) {
     const s = window.GLITCH_SAMPLE(todayIn(state.timezone), addDays);
-    D.games = s.games.map(normalizeGame); D.teams = s.teams; D.users = s.users.map(normalizeUser); D.rev = s.rev; D.spend = s.spend; D.fb = s.fb; D.sync = s.sync;
+    D.games = s.games.map(normalizeGame); D.teams = s.teams; D.users = s.users.map(normalizeUser); D.rev = s.rev; D.spend = s.spend; D.fb = s.fb; D.crash = s.crash || []; D.sync = s.sync;
     D.views = store.get('views', []); D.loaded = { start: s.start, end: s.end };
     me.email = D.users[0].email; me.name = D.users[0].name; me.role = 'Super Admin'; me.profile = D.users[0];
     dataChanged(); render(); return;

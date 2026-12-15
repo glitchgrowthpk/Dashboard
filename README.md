@@ -86,4 +86,5 @@ Now open the site, sign in with that account, and check **Connectors**.
 - **Team and game visibility is enforced by the interface, not the database.** Anyone on the access list could read every game's numbers through the Firebase API. Do not add people who must not see some games.
 - **AppLovin MAX only serves the last 45 days**, so earlier MAX history cannot be backfilled.
 - **Google Ads API versions retire** roughly a year after release. If Google Ads imports fail with a version error, raise `GOOGLE_ADS_API_VERSION` in `Config.gs`.
+- **Crashlytics tab** uses the crash events (`app_exception`) that Firebase Crashlytics logs to each game's Google Analytics, broken down by app version: crash-affected users, crash events and crash-free users. Crashlytics itself has no reporting API, so stack traces and issue titles stay in the Firebase console. Crash-free users over several days is averaged over user-days.
 - **Firebase revenue** is requested in USD and is only a cross-check; it is never added to revenue.

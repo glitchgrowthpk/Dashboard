@@ -2,7 +2,7 @@
 'use strict';
 
 const NAV = [
-  { label: 'Analytics', items: [['dashboard', 'Dashboard'], ['revenue', 'Revenue'], ['spend', 'Spend'], ['profit', 'Profit & ROAS'], ['installs', 'Installs'], ['campaigns', 'Campaigns'], ['networks', 'Networks'], ['reports', 'Reports']] },
+  { label: 'Analytics', items: [['dashboard', 'Dashboard'], ['revenue', 'Revenue'], ['spend', 'Spend'], ['profit', 'Profit & ROAS'], ['installs', 'Installs'], ['campaigns', 'Campaigns'], ['networks', 'Networks'], ['crashlytics', 'Crashlytics'], ['reports', 'Reports']] },
   { label: 'Data', items: [['validator', 'Firebase check'], ['connectors', 'Connectors']] },
   { label: 'Management', items: [['games', 'Games', true], ['teams', 'Teams', true], ['users', 'Users', true], ['settings', 'Settings']] }
 ];
@@ -136,9 +136,10 @@ function drawLine(el, spec) {
   if (!n || !series.length) { el.innerHTML = '<p class="empty">No data for this selection.</p>'; return; }
   const W = Math.max(280, el.clientWidth || 720), H = el.clientHeight || 300, m = { l: 56, r: 16, t: 12, b: 28 };
   const pw = W - m.l - m.r, ph = H - m.t - m.b;
-  let lo = 0, hi = 0; series.forEach(s => s.values.forEach(v => { if (v < lo) lo = v; if (v > hi) hi = v; }));
+  let lo = spec.fitY ? Infinity : 0, hi = spec.fitY ? -Infinity : 0; series.forEach(s => s.values.forEach(v => { if (v < lo) lo = v; if (v > hi) hi = v; }));
+  if (spec.fitY) { const pad = Math.max((hi - lo) * 0.15, 0.05); lo -= pad; hi = spec.maxY != null ? Math.min(spec.maxY, hi + pad) : hi + pad; }
   if (hi === lo) hi = lo + 1;
-  const ticks = niceTicks(lo, hi), y0 = ticks[0], y1 = ticks[ticks.length - 1];
+  let ticks = niceTicks(lo, hi); if (spec.maxY != null) ticks = ticks.filter(t => t <= spec.maxY); const y0 = ticks[0], y1 = ticks[ticks.length - 1];
   const x = i => m.l + (n === 1 ? pw / 2 : i * pw / (n - 1)), y = v => m.t + ph - (v - y0) / (y1 - y0) * ph;
   const every = Math.max(1, Math.ceil(n / Math.max(2, Math.floor(pw / 78))));
   let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">`;

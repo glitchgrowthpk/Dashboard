@@ -32,7 +32,7 @@ window.GLITCH_SAMPLE = function makeSample(today, addDays) {
   // tier 0 = no paid campaigns there, so that revenue stays organic
   const cpiByTier = { 1: 1.35, 2: 0.42, 3: 0.11 };
 
-  const rev = [], spend = [], fb = [];
+  const rev = [], spend = [], fb = [], crash = [];
   const DAYS = 150;
   const end = addDays(today, -1);
   let campaignSeq = 21000000000;
@@ -71,6 +71,15 @@ window.GLITCH_SAMPLE = function makeSample(today, addDays) {
       const drift = g.key.includes('cubeclash') ? 0.78 : 0.96 + rnd() * 0.07;
       fb.push({ date, gameKey: g.key, adRevenue: +(total * drift).toFixed(2), iapRevenue: +(total * 0.06 * jitter(0.4)).toFixed(2), totalRevenue: 0, activeUsers: Math.round(total * (g.platform === 'iOS' ? 9 : 22) * jitter(0.05)), newUsers: Math.round(daySpend / 0.5 * jitter(0.15)) });
       const f = fb[fb.length - 1]; f.totalRevenue = +(f.adRevenue + f.iapRevenue).toFixed(2);
+      // crash data by app version: a new release every ~5 weeks, adoption ramps over a week
+      const age = DAYS - 1 - d, rel = Math.floor(age / 35), since = age - rel * 35, adopt = Math.min(1, since / 7);
+      const base = g.key.includes('skyhopper') ? 0.012 : g.key.includes('cubeclash') ? 0.006 : 0.003;
+      const vers = [['1.' + (rel + 2) + '.0', adopt, rel % 2 ? base * 2.4 : base * 0.7], ['1.' + (rel + 1) + '.' + (rel % 3), 1 - adopt, base]];
+      vers.forEach(([version, share, rate]) => {
+        if (share <= 0.001) return;
+        const u = Math.round(f.activeUsers * share), cu = Math.round(u * rate * jitter(0.3));
+        crash.push({ date, gameKey: g.key, version, users: u, crashUsers: cu, crashes: Math.round(cu * (1.3 + rnd() * 0.6)) });
+      });
     });
   }
 
@@ -88,5 +97,5 @@ window.GLITCH_SAMPLE = function makeSample(today, addDays) {
     { email: 'analyst@glitch.example', name: 'Analyst', role: 'Viewer', allGames: false, teamIds: ['TEAM-PUZZLE', 'TEAM-CASUAL'], gameKeys: [], status: 'active' }
   ];
   games.forEach(g => { delete g.size; delete g.roas; delete g.med; delete g.trend; });
-  return { games, teams, users, rev, spend, fb, sync, start: addDays(end, -(DAYS - 1)), end };
+  return { games, teams, users, rev, spend, fb, crash, sync, start: addDays(end, -(DAYS - 1)), end };
 };
