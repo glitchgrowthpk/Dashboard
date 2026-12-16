@@ -148,16 +148,17 @@ function importGoogleAds_(reg, start, end) {
       geo = adsSearch_(customerId, 'SELECT segments.date, campaign.id, geographic_view.country_criterion_id, metrics.cost_micros, metrics.clicks, metrics.impressions, metrics.conversions FROM geographic_view WHERE ' + between)
         .map(function (r) { return Object.assign({ date: r.segments.date, cid: String(r.campaign.id), country: countryOf[String((r.geographicView || {}).countryCriterionId)] || 'ZZ' }, metric(r)); });
     } catch (e) { notes.push('No country split for ' + customerId + ' (' + e.message.slice(0, 120) + ')'); }
-    // Installs: conversions in the "download" category. If that breakdown is refused, fall back to all conversions.
+    // Installs: primary conversions in the "download" category, the figure behind Cost / Install in Google Ads.
+    // (all_conversions would also count secondary actions and overstate installs.) If refused, fall back to all primary conversions.
     let installTotals = null, installGeo = null;
     try {
-      installTotals = adsSearch_(customerId, "SELECT segments.date, campaign.id, segments.conversion_action_category, metrics.all_conversions FROM campaign WHERE " + between + " AND segments.conversion_action_category = 'DOWNLOAD'")
-        .map(function (r) { return { date: r.segments.date, cid: String(r.campaign.id), installs: Number((r.metrics || {}).allConversions || 0) }; });
+      installTotals = adsSearch_(customerId, "SELECT segments.date, campaign.id, segments.conversion_action_category, metrics.conversions FROM campaign WHERE " + between + " AND segments.conversion_action_category = 'DOWNLOAD'")
+        .map(function (r) { return { date: r.segments.date, cid: String(r.campaign.id), installs: Number((r.metrics || {}).conversions || 0) }; });
     } catch (e) { notes.push('Installs for ' + customerId + ' use all conversions (' + e.message.slice(0, 120) + ')'); }
     if (installTotals) {
       try {
-        installGeo = adsSearch_(customerId, "SELECT segments.date, campaign.id, geographic_view.country_criterion_id, segments.conversion_action_category, metrics.all_conversions FROM geographic_view WHERE " + between + " AND segments.conversion_action_category = 'DOWNLOAD'")
-          .map(function (r) { return { date: r.segments.date, cid: String(r.campaign.id), country: countryOf[String((r.geographicView || {}).countryCriterionId)] || 'ZZ', installs: Number((r.metrics || {}).allConversions || 0) }; });
+        installGeo = adsSearch_(customerId, "SELECT segments.date, campaign.id, geographic_view.country_criterion_id, segments.conversion_action_category, metrics.conversions FROM geographic_view WHERE " + between + " AND segments.conversion_action_category = 'DOWNLOAD'")
+          .map(function (r) { return { date: r.segments.date, cid: String(r.campaign.id), country: countryOf[String((r.geographicView || {}).countryCriterionId)] || 'ZZ', installs: Number((r.metrics || {}).conversions || 0) }; });
       } catch (e) { installGeo = null; }
     }
     const spendWithoutGame = totals.filter(function (t) { return t.cost > 0 && !(campaigns[t.cid] || {}).gameKey; });
