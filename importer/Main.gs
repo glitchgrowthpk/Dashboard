@@ -58,7 +58,7 @@ function backfill() {
     importRange_(cursor, end);
     cursor = addDays_(end, 1);
     props.setProperty('BACKFILL_CURSOR', cursor);
-    if (cursor <= today && Date.now() - began > 200000) {
+    if (cursor <= today && Date.now() - began > 150000) {
       ScriptApp.newTrigger('backfill').timeBased().after(60000).create();
       Logger.log('Backfill paused at ' + cursor + ' and will continue by itself in about a minute.');
       return;
