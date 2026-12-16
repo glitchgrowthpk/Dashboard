@@ -38,15 +38,37 @@ function countryName(code) {
   try { return (regionNames && /^[A-Z]{2}$/.test(code) && regionNames.of(code)) || code; } catch (_) { return code; }
 }
 
+/* ---------- country groupings ---------- */
+const REGION_OF = (() => {
+  const groups = {
+    'North America': 'US CA MX',
+    'Latin America': 'AR BO BR CL CO CR CU DO EC GT HN JM NI PA PE PR PY SV TT UY VE BZ GY SR HT BS BB',
+    'Western Europe': 'AT BE CH DE DK ES FI FR GB GR IE IS IT LU MT NL NO PT SE CY MC LI AD SM',
+    'Eastern Europe': 'AL BA BG BY CZ EE HR HU LT LV MD ME MK PL RO RS RU SI SK UA XK',
+    'Middle East & North Africa': 'AE BH DZ EG IL IQ IR JO KW LB LY MA OM PS QA SA SY TN TR YE',
+    'Sub-Saharan Africa': 'AO BF BJ BW CD CG CI CM ET GA GH GM GN KE LR MG ML MW MZ NA NE NG RW SD SN SL SO SS TG TZ UG ZA ZM ZW',
+    'South Asia': 'AF BD BT IN LK MV NP PK',
+    'East Asia': 'CN HK JP KR MN MO TW',
+    'Southeast Asia': 'BN ID KH LA MM MY PH SG TH TL VN',
+    'Oceania': 'AU NZ FJ PG',
+    'Central Asia & Caucasus': 'AM AZ GE KG KZ TJ TM UZ'
+  };
+  const m = {}; Object.keys(groups).forEach(r => groups[r].split(' ').forEach(c => { m[c] = r; })); return m;
+})();
+const TIER1 = new Set('US CA GB AU NZ DE FR NL SE NO DK FI CH AT BE IE LU IS JP KR'.split(' '));
+const TIER2 = new Set('ES IT PT GR CY MT SI CZ EE PL SK HU LT LV HR IL AE SA QA KW BH OM SG HK TW CN MY TH CL UY PR'.split(' '));
+const regionOf = c => REGION_OF[c] || 'Other / unknown';
+const tierOf = c => TIER1.has(c) ? 'Tier 1' : TIER2.has(c) ? 'Tier 2' : (c && c !== 'ZZ' && c !== 'ALL') ? 'Tier 3' : 'Unknown';
+
 /* ---------- state ---------- */
 const PRESETS = [['today', 'Today'], ['yesterday', 'Yesterday'], ['last7', 'Last 7 days'], ['last14', 'Last 14 days'], ['last30', 'Last 30 days'], ['last90', 'Last 90 days'], ['thisMonth', 'This month'], ['lastMonth', 'Last month']];
-const FILTER_KEYS = ['team', 'game', 'platform', 'country', 'revNetwork', 'uaNetwork', 'campaign'];
+const FILTER_KEYS = ['team', 'game', 'platform', 'version', 'region', 'tier', 'country', 'revNetwork', 'uaNetwork', 'campaign'];
 const state = {
   page: 'dashboard',
   theme: store.get('theme', null),
   timezone: store.get('timezone', CFG.defaultTimezone),
   preset: CFG.defaultRange, dateStart: '', dateEnd: '',
-  filters: { team: null, game: null, platform: null, country: null, revNetwork: null, uaNetwork: null, campaign: null }, // null = all
+  filters: { team: null, game: null, platform: null, version: null, region: null, tier: null, country: null, revNetwork: null, uaNetwork: null, campaign: null }, // null = all
   openMenu: null, menuSearch: '',
   chart: { view: 'money', gran: 'day', off: {} },
   breakdown: {},          // page id -> selected dimension
@@ -73,7 +95,7 @@ const rangeText = () => state.dateStart === state.dateEnd ? niceDate(state.dateS
 const rangeLabel = () => (PRESETS.find(p => p[0] === state.preset) || [0, 'Custom range'])[1];
 
 /* ---------- data ---------- */
-const D = { games: [], teams: [], users: [], views: [], rev: [], spend: [], fb: [], crash: [], sync: {}, loaded: { start: null, end: null }, loading: false, error: '' };
+const D = { games: [], teams: [], users: [], views: [], rev: [], spend: [], fb: [], crash: [], eng: [], ret: [], sync: {}, loaded: { start: null, end: null }, loading: false, error: '' };
 const me = { email: '', name: '', role: 'Viewer', profile: null };
 const ROLES = ['Viewer', 'Manager', 'Admin', 'Super Admin'];
 const roleRank = r => Math.max(0, ROLES.indexOf(r));
@@ -116,19 +138,21 @@ function selectedGameSet() {
     return new Set(list.map(g => g.key));
   });
 }
+/* Country, region and market-tier filters together. */
+function inPlace(c) { const f = state.filters; return (!f.country || f.country.includes(c)) && (!f.region || f.region.includes(regionOf(c))) && (!f.tier || f.tier.includes(tierOf(c))); }
 const campaignScoped = () => !!(state.filters.campaign || state.filters.uaNetwork);
 
 /* Filtered rows. `country:false` skips the country filter (used while attributing revenue). */
 function revRows(start = state.dateStart, end = state.dateEnd, country = true) {
   return memo('rev|' + start + '|' + end + '|' + country, () => {
     const gs = selectedGameSet(), f = state.filters;
-    return D.rev.filter(r => r.date >= start && r.date <= end && gs.has(r.gameKey) && (!country || !f.country || f.country.includes(r.country)) && (!f.revNetwork || f.revNetwork.includes(r.source)));
+    return D.rev.filter(r => r.date >= start && r.date <= end && gs.has(r.gameKey) && (!country || inPlace(r.country)) && (!f.revNetwork || f.revNetwork.includes(r.source)));
   });
 }
 function spendRows(start = state.dateStart, end = state.dateEnd, scoped = true) {
   return memo('spend|' + start + '|' + end + '|' + scoped, () => {
     const gs = selectedGameSet(), f = state.filters;
-    return D.spend.filter(r => r.date >= start && r.date <= end && gs.has(r.gameKey) && (!scoped || ((!f.country || f.country.includes(r.country)) && (!f.uaNetwork || f.uaNetwork.includes(r.network)) && (!f.campaign || f.campaign.includes(r.campaignId)))));
+    return D.spend.filter(r => r.date >= start && r.date <= end && gs.has(r.gameKey) && (!scoped || (inPlace(r.country) && (!f.uaNetwork || f.uaNetwork.includes(r.network)) && (!f.campaign || f.campaign.includes(r.campaignId)))));
   });
 }
 /* Revenue attributed to spend, in proportion to spend for the same date, game and country.
@@ -159,7 +183,7 @@ function attributedRows(start = state.dateStart, end = state.dateEnd) {
   });
   return memo('attr|' + start + '|' + end, () => {
     const f = state.filters;
-    return all.filter(s => (!f.country || f.country.includes(s.country)) && (!f.uaNetwork || f.uaNetwork.includes(s.network)) && (!f.campaign || f.campaign.includes(s.campaignId)));
+    return all.filter(s => inPlace(s.country) && (!f.uaNetwork || f.uaNetwork.includes(s.network)) && (!f.campaign || f.campaign.includes(s.campaignId)));
   });
 }
 function derive(o) {
@@ -228,6 +252,7 @@ function dataOptions() {
   return memoData('options', () => {
     const countries = new Set(), sources = new Set(), ua = new Set(), campaigns = new Map();
     D.rev.forEach(r => { countries.add(r.country); sources.add(r.source); });
+    D.eng.forEach(r => countries.add(r.country));
     D.spend.forEach(r => { countries.add(r.country); ua.add(r.network); if (!campaigns.has(r.campaignId)) campaigns.set(r.campaignId, { name: r.campaign, gameKey: r.gameKey }); });
     return { countries: [...countries].sort((a, b) => countryName(a).localeCompare(countryName(b))), sources: [...sources].sort(), ua: [...ua].sort(), campaigns };
   });
@@ -262,16 +287,21 @@ async function loadMeta() {
   D.users = canManage() ? (await getCol('users')).map(normalizeUser) : [];
   dataChanged();
 }
+const RETENTION_DAYS = [1, 3, 7, 14, 30];
 const parseRows = v => { if (!v) return []; if (Array.isArray(v)) return v; try { const a = JSON.parse(v); return Array.isArray(a) ? a : []; } catch (_) { return []; } };
 /* One Firestore document per game per day; each source owns one field of packed rows.
  * admob / max: [country, network, revenue, impressions]
  * ads:         [country, campaignId, campaignName, spend, installs, clicks, impressions, network]
- * crash:       [appVersion, activeUsers, crashAffectedUsers, crashEvents] */
+ * crash:       [appVersion, activeUsers, crashAffectedUsers, crashEvents]
+ * eng:         [appVersion, country, activeUsers, newUsers, sessions, engagementSeconds, engagedSessions]
+ * r1…r30:      [appVersion, country, users active N days after installing on this day] */
 function ingestDaily(doc) {
   const date = doc.date, gameKey = doc.gameKey; if (!date || !gameKey) return;
   parseRows(doc.admob).forEach(a => D.rev.push({ date, gameKey, country: a[0] || 'ZZ', source: 'AdMob', network: a[1] || 'AdMob Network', revenue: num(a[2]), impressions: num(a[3]) }));
   parseRows(doc.max).forEach(a => D.rev.push({ date, gameKey, country: a[0] || 'ZZ', source: 'MAX', network: a[1] || 'MAX', revenue: num(a[2]), impressions: num(a[3]) }));
   parseRows(doc.ads).forEach(a => D.spend.push({ date, gameKey, country: a[0] || 'ALL', campaignId: String(a[1] || ''), campaign: a[2] || String(a[1] || ''), spend: num(a[3]), installs: num(a[4]), clicks: num(a[5]), impressions: num(a[6]), network: a[7] || 'Google Ads' }));
+  parseRows(doc.eng).forEach(a => D.eng.push({ date, gameKey, version: String(a[0] || '(not set)'), country: a[1] || 'ZZ', users: num(a[2]), newUsers: num(a[3]), sessions: num(a[4]), engSec: num(a[5]), engaged: num(a[6]) }));
+  RETENTION_DAYS.forEach(n => parseRows(doc['r' + n]).forEach(a => D.ret.push({ date, gameKey, n, version: String(a[0] || '(not set)'), country: a[1] || 'ZZ', users: num(a[2]) })));
   parseRows(doc.crash).forEach(a => D.crash.push({ date, gameKey, version: String(a[0] || '(not set)'), users: num(a[1]), crashUsers: num(a[2]), crashes: num(a[3]) }));
   if (doc.fb) D.fb.push({ date, gameKey, adRevenue: num(doc.fb.adRevenue), iapRevenue: num(doc.fb.iapRevenue), totalRevenue: num(doc.fb.totalRevenue), activeUsers: num(doc.fb.activeUsers), newUsers: num(doc.fb.newUsers) });
 }
@@ -279,6 +309,7 @@ function ingestDaily(doc) {
 async function ensureRange() {
   if (DEMO) return;
   const from = CFG.compareToPreviousPeriod ? prevRange()[0] : state.dateStart, to = state.dateEnd, L = D.loaded, spans = [];
+  // retention rows sit on the install day, so the selected range already holds them
   if (!L.start) spans.push([from, to]);
   else { if (from < L.start) spans.push([from, addDays(L.start, -1)]); if (to > L.end) spans.push([addDays(L.end, 1), to]); }
   if (!spans.length) return;
@@ -295,7 +326,7 @@ async function ensureRange() {
 }
 async function reloadData() {
   if (DEMO) { toast('Sample data is built in, so there is nothing to reload.'); return; }
-  D.rev.length = 0; D.spend.length = 0; D.fb.length = 0; D.crash.length = 0; D.loaded = { start: null, end: null };
+  D.rev.length = 0; D.spend.length = 0; D.fb.length = 0; D.crash.length = 0; D.eng.length = 0; D.ret.length = 0; D.loaded = { start: null, end: null };
   try { await loadMeta(); } catch (e) { D.error = 'Could not load settings: ' + (e.message || e); }
   await ensureRange();
   toast('Data reloaded from Firestore.');

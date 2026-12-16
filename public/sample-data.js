@@ -32,7 +32,7 @@ window.GLITCH_SAMPLE = function makeSample(today, addDays) {
   // tier 0 = no paid campaigns there, so that revenue stays organic
   const cpiByTier = { 1: 1.35, 2: 0.42, 3: 0.11 };
 
-  const rev = [], spend = [], fb = [], crash = [];
+  const rev = [], spend = [], fb = [], crash = [], eng = [], ret = [];
   const DAYS = 150;
   const end = addDays(today, -1);
   let campaignSeq = 21000000000;
@@ -79,6 +79,15 @@ window.GLITCH_SAMPLE = function makeSample(today, addDays) {
         if (share <= 0.001) return;
         const u = Math.round(f.activeUsers * share), cu = Math.round(u * rate * jitter(0.3));
         crash.push({ date, gameKey: g.key, version, users: u, crashUsers: cu, crashes: Math.round(cu * (1.3 + rnd() * 0.6)) });
+        // engagement and retention by version and country
+        const ret0 = { 1: 0.36, 3: 0.21, 7: 0.125, 14: 0.08, 30: 0.045 }, gameRet = g.key.includes('towertumble') ? 1.25 : g.key.includes('skyhopper') ? 0.8 : 1, verRet = rate > base ? 0.88 : 1.06;
+        countries.forEach(([c, cs, tier]) => {
+          const cu2 = Math.round(u * cs * jitter(0.15)), installs = Math.round(f.newUsers * share * cs * jitter(0.2));
+          if (!cu2 && !installs) return;
+          const sess = Math.round(cu2 * (1.6 + rnd() * 0.6)), tierRet = tier === 1 ? 1.12 : tier === 3 ? 0.85 : 1;
+          eng.push({ date, gameKey: g.key, version, country: c, users: cu2, newUsers: installs, sessions: sess, engSec: Math.round(sess * (300 + rnd() * 240)), engaged: Math.round(sess * (0.62 + rnd() * 0.15)) });
+          [1, 3, 7, 14, 30].forEach(n => { if (addDays(date, n) <= end) ret.push({ date, gameKey: g.key, n, version, country: c, users: Math.round(installs * ret0[n] * gameRet * verRet * tierRet * jitter(0.12)) }); });
+        });
       });
     });
   }
@@ -97,5 +106,5 @@ window.GLITCH_SAMPLE = function makeSample(today, addDays) {
     { email: 'analyst@glitch.example', name: 'Analyst', role: 'Viewer', allGames: false, teamIds: ['TEAM-PUZZLE', 'TEAM-CASUAL'], gameKeys: [], status: 'active' }
   ];
   games.forEach(g => { delete g.size; delete g.roas; delete g.med; delete g.trend; });
-  return { games, teams, users, rev, spend, fb, crash, sync, start: addDays(end, -(DAYS - 1)), end };
+  return { games, teams, users, rev, spend, fb, crash, eng, ret, sync, start: addDays(end, -(DAYS - 1)), end };
 };

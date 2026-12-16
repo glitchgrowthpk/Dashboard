@@ -233,6 +233,120 @@ PAGES.crashlytics = {
   }
 };
 
+/* ---------- Engagement ---------- */
+const ENG_BREAKDOWNS = [['version', 'Version'], ['country', 'Country'], ['region', 'Region'], ['tier', 'Market tier'], ['game', 'Game'], ['platform', 'Platform']];
+function engMatch(r, gs) {
+  const f = state.filters;
+  return gs.has(r.gameKey) && (!f.version || f.version.includes(r.version)) && (!f.country || f.country.includes(r.country)) &&
+    (!f.region || f.region.includes(regionOf(r.country))) && (!f.tier || f.tier.includes(tierOf(r.country)));
+}
+function engRows(start = state.dateStart, end = state.dateEnd) {
+  return memo('eng|' + start + '|' + end, () => { const gs = selectedGameSet(); return D.eng.filter(r => r.date >= start && r.date <= end && engMatch(r, gs)); });
+}
+function retRows(start = state.dateStart, end = state.dateEnd) {
+  return memo('ret|' + start + '|' + end, () => { const gs = selectedGameSet(); return D.ret.filter(r => r.date >= start && r.date <= end && engMatch(r, gs)); });
+}
+const engLastDay = () => memoData('engLast', () => D.eng.reduce((a, r) => r.date > a ? r.date : a, ''));
+const engKey = {
+  version: r => r.version, country: r => r.country, region: r => regionOf(r.country), tier: r => tierOf(r.country),
+  game: r => r.gameKey, platform: r => (gameMap.get(r.gameKey) || {}).platform || 'Unknown'
+};
+const engLabel = { country: countryName, game: gameLabel };
+/* Totals for a set of engagement rows, with retention from the matching install-day rows.
+   Day-N retention only counts install days that are at least N days old. */
+function engSummary(eng, ret) {
+  const last = engLastDay(), o = { users: 0, newUsers: 0, sessions: 0, engSec: 0, engaged: 0, days: new Set(), ret: {} };
+  const installsByDay = new Map();
+  eng.forEach(r => { o.users += r.users; o.newUsers += r.newUsers; o.sessions += r.sessions; o.engSec += r.engSec; o.engaged += r.engaged; o.days.add(r.date); installsByDay.set(r.date, (installsByDay.get(r.date) || 0) + r.newUsers); });
+  RETENTION_DAYS.forEach(n => {
+    let cohort = 0, back = 0;
+    installsByDay.forEach((v, d) => { if (addDays(d, n) <= last) cohort += v; });
+    ret.forEach(r => { if (r.n === n && addDays(r.date, n) <= last) back += r.users; });
+    o.ret[n] = cohort ? back / cohort * 100 : null;
+  });
+  o.dau = o.days.size ? o.users / o.days.size : 0;
+  o.sessPerUser = o.users ? o.sessions / o.users : 0;
+  o.sessLen = o.sessions ? o.engSec / o.sessions : 0;
+  o.playPerUser = o.users ? o.engSec / o.users : 0;
+  o.engagedRate = o.sessions ? o.engaged / o.sessions * 100 : 0;
+  return o;
+}
+const fmtDur = sec => { sec = Math.round(num(sec)); const m = Math.floor(sec / 60), s = sec % 60; return m >= 60 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : m + 'm ' + String(s).padStart(2, '0') + 's'; };
+const fmtRet = v => v == null ? '—' : v.toFixed(1) + '%';
+function retCell(v, maxV) {
+  if (v == null) return '<span class="faint" data-tip="Not enough days have passed since these installs">—</span>';
+  const a = Math.max(6, Math.min(60, v / (maxV || 50) * 60));
+  return `<span class="heat" style="background:color-mix(in srgb, var(--s1) ${a.toFixed(0)}%, transparent)">${v.toFixed(1)}%</span>`;
+}
+PAGES.engagement = {
+  title: 'Engagement', sub: 'Players, sessions and retention by version, country and market, from Firebase Analytics', filters: ['team', 'game', 'platform', 'version', 'region', 'tier', 'country'],
+  render() {
+    if (!D.eng.length) return '<div class="notice">No engagement data yet. The importer collects it from each game\'s Firebase Analytics on its next run; to fill past days too, run backfill in the importer script.</div>';
+    const eng = engRows(), ret = retRows();
+    if (!eng.length) return '<div class="notice">No players match these filters and dates.</div>';
+    const s = engSummary(eng, ret), p = hasPrev() ? engSummary(engRows(...prevRange()), retRows(...prevRange())) : null;
+    const n = daysBetween(state.dateStart, state.dateEnd) + 1, sub = p ? 'vs previous ' + (n === 1 ? 'day' : n + ' days') : '';
+    const pd = (a, b, opt) => p && b != null && a != null ? deltaHtml(a, b, opt) : '';
+    const cards = '<div class="cards">' +
+      card('Installs (new players)', fmtInt(s.newUsers), pd(s.newUsers, p && p.newUsers), sub) +
+      card('Daily active users', fmtInt(s.dau), pd(s.dau, p && p.dau), 'average per day') +
+      card('Day 1 retention', fmtRet(s.ret[1]), pd(s.ret[1], p && p.ret[1], { points: true }), 'installs at least 1 day old') +
+      card('Day 7 retention', fmtRet(s.ret[7]), pd(s.ret[7], p && p.ret[7], { points: true }), s.ret[7] == null ? 'needs installs 7+ days old' : 'installs at least 7 days old') +
+      card('Day 30 retention', fmtRet(s.ret[30]), pd(s.ret[30], p && p.ret[30], { points: true }), s.ret[30] == null ? 'needs installs 30+ days old: start the range earlier' : 'installs at least 30 days old') +
+      card('Sessions per player', s.sessPerUser.toFixed(2), pd(s.sessPerUser, p && p.sessPerUser), 'per active day') +
+      card('Average session length', fmtDur(s.sessLen), pd(s.sessLen, p && p.sessLen), 'time in the game') +
+      card('Play time per player', fmtDur(s.playPerUser), pd(s.playPerUser, p && p.playPerUser), 'per active day') + '</div>';
+
+    // retention curve: overall, or one line per version (up to 3)
+    const byVersion = new Map(); eng.forEach(r => byVersion.set(r.version, (byVersion.get(r.version) || 0) + r.newUsers));
+    const picked = state.filters.version ? state.filters.version.slice() : [];
+    const top = (picked.length ? picked : [...byVersion.keys()]).filter(v => byVersion.get(v)).sort((a, b) => byVersion.get(b) - byVersion.get(a)).slice(0, 3);
+    const colors = ['var(--s1)', 'var(--s2)', 'var(--s3)'];
+    const curveFor = (e, r) => { const x = engSummary(e, r); return [100].concat(RETENTION_DAYS.map(d => x.ret[d])); };
+    let series;
+    if (top.length > 1) series = top.map((v, i) => ({ name: 'Version ' + v, color: colors[i], values: curveFor(eng.filter(r => r.version === v), ret.filter(r => r.version === v)) }));
+    else series = [{ name: top.length ? 'Version ' + top[0] : 'All players', color: colors[0], values: curveFor(eng, ret) }];
+    const usable = series.map(x => ({ name: x.name, color: x.color, values: x.values.map(v => v == null ? NaN : v) }));
+    const cutoff = Math.max(...usable.map(x => x.values.reduce((a, v, i) => Number.isFinite(v) ? i + 1 : a, 1)));
+    usable.forEach(x => { x.values = x.values.slice(0, cutoff); });
+    const legend = usable.length > 1 ? '<div class="legend">' + usable.map(x => `<span style="display:inline-flex;gap:6px;align-items:center"><i class="key" style="--k:${x.color}"></i>${esc(x.name)}</span>`).join('') + '</div>' : '';
+    const curve = panel('Retention curve', top.length > 1 ? 'largest versions in this selection; pick versions in the filter to compare others' : 'share of installs still playing N days later',
+      legend + chartHtml('ret-curve', { labels: ['Day 0', 'Day 1', 'Day 3', 'Day 7', 'Day 14', 'Day 30'].slice(0, cutoff), series: usable, fmt: v => v.toFixed(1) + '%', axisFmt: v => fmtInt(v) + '%', aria: 'Retention curve' }));
+
+    // daily players and installs
+    const byDay = new Map(); eng.forEach(r => { const o = byDay.get(r.date) || { u: 0, i: 0 }; o.u += r.users; o.i += r.newUsers; byDay.set(r.date, o); });
+    const days = [...byDay.keys()].sort(), peak = Math.max(1, ...days.map(d => byDay.get(d).u));
+    const daily = panel('Daily players and installs', '', '<div class="legend"><span style="display:inline-flex;gap:6px;align-items:center"><i class="key" style="--k:var(--s1)"></i>Daily active users</span><span style="display:inline-flex;gap:6px;align-items:center"><i class="key" style="--k:var(--s2)"></i>Installs</span></div>' +
+      chartHtml('eng-daily', { labels: days.map(niceDate), tipLabels: days, series: [{ name: 'Daily active users', color: 'var(--s1)', values: days.map(d => byDay.get(d).u) }, { name: 'Installs', color: 'var(--s2)', values: days.map(d => byDay.get(d).i) }], fmt: v => fmtInt(v), axisFmt: axisNumber(peak), aria: 'Daily active users and installs' }));
+
+    // cohort table by install day
+    const cohorts = days.map(d => { const e = eng.filter(r => r.date === d), x = engSummary(e, ret.filter(r => r.date === d)); return Object.assign({ date: d, installs: x.newUsers }, ...RETENTION_DAYS.map(k => ({ ['d' + k]: x.ret[k] }))); }).filter(r => r.installs > 0);
+    const maxD1 = Math.max(1, ...cohorts.map(r => r.d1 || 0));
+    const retCol = k => ({ key: 'd' + k, label: 'Day ' + k, type: 'num', render: r => retCell(r['d' + k], maxD1), noTotal: true, totalRender: () => fmtRet(s.ret[k]), csv: r => r['d' + k] });
+    const cohortTable = panel('Retention by install day', 'each row is the players who installed that day', tableHtml('eng-cohorts', [{ key: 'date', label: 'Install day', type: 'text' }, { key: 'installs', label: 'Installs', type: 'int' }].concat(RETENTION_DAYS.map(retCol)), cohorts, { sort: { key: 'date', dir: 'desc' }, pageSize: 31 }));
+
+    // breakdown
+    const dim = ENG_BREAKDOWNS.some(b => b[0] === state.engBreakdown) ? state.engBreakdown : 'version', keyFn = engKey[dim];
+    const groups = new Map(); eng.forEach(r => { const k = keyFn(r); (groups.get(k) || groups.set(k, { e: [], r: [] }).get(k)).e.push(r); });
+    ret.forEach(r => { const g = groups.get(keyFn(r)); if (g) g.r.push(r); });
+    const minInstalls = state.engMin || 0;
+    const brows = [...groups].map(([k, g]) => { const x = engSummary(g.e, g.r); return { key: k, label: engLabel[dim] ? engLabel[dim](k) : k, installs: x.newUsers, dau: x.dau, sessPerUser: x.sessPerUser, sessLen: x.sessLen, playPerUser: x.playPerUser, d1: x.ret[1], d3: x.ret[3], d7: x.ret[7], d14: x.ret[14], d30: x.ret[30] }; }).filter(r => r.installs >= minInstalls);
+    const maxB = Math.max(1, ...brows.map(r => r.d1 || 0));
+    const bCols = [{ key: 'label', label: ENG_BREAKDOWNS.find(b => b[0] === dim)[1], type: 'text', sortKey: dim === 'version' ? 'key' : 'label' },
+      { key: 'installs', label: 'Installs', type: 'int', total: () => s.newUsers }, { key: 'dau', label: 'Avg daily users', type: 'int', total: () => s.dau },
+      { key: 'sessPerUser', label: 'Sessions / player', type: 'num', render: r => r.sessPerUser.toFixed(2), noTotal: true },
+      { key: 'sessLen', label: 'Session length', type: 'num', render: r => fmtDur(r.sessLen), noTotal: true },
+      { key: 'playPerUser', label: 'Play time / player', type: 'num', render: r => fmtDur(r.playPerUser), noTotal: true }]
+      .concat(RETENTION_DAYS.map(k => ({ key: 'd' + k, label: 'D' + k, type: 'num', render: r => retCell(r['d' + k], maxB), noTotal: true, csv: r => r['d' + k] })));
+    const controls = `<div class="seg">${ENG_BREAKDOWNS.map(([v, l]) => `<button class="${v === dim ? 'active' : ''}" data-act="engBreakdown" data-v="${v}"${v === dim ? ' aria-pressed="true"' : ''}>${esc(l)}</button>`).join('')}</div>` +
+      `<label class="muted" style="display:inline-flex;gap:6px;align-items:center;font-size:12.5px" for="eng-min">Min. installs <input id="eng-min" type="number" min="0" step="10" value="${minInstalls}" data-change="engMin" style="width:80px;border:1px solid var(--line-strong);border-radius:8px;padding:4px 8px;background:var(--surface)"></label>`;
+    const breakdown = panel('Breakdown', 'compare versions, countries and markets', tableHtml('eng-by-' + dim, bCols, brows, { sort: { key: 'installs', dir: 'desc' } }), controls);
+
+    return cards + '<div class="grid2">' + curve + daily + '</div>' + breakdown + cohortTable +
+      '<div class="notice">From each game\'s Firebase Analytics. Version is the app version a player was on that day, so players who update move to the new version. Day-N retention is the share of a day\'s installs who opened the game again exactly N days later; days in Firebase are in each property\'s own timezone. GameAnalytics needs its paid Pro plan for API access, so it isn\'t used.</div>';
+  }
+};
+
 /* ---------- reports ---------- */
 const REPORT_DIMS = ['date', 'week', 'month', 'game', 'platform', 'team', 'country', 'source', 'adNetwork', 'uaNetwork', 'campaign'];
 PAGES.reports = {
@@ -279,7 +393,7 @@ PAGES.validator = {
 };
 
 /* ---------- connectors ---------- */
-const CONNECTORS = [['googleAds', 'Google Ads', 'Spend, campaigns and installs'], ['adMob', 'AdMob', 'Ad revenue by app, country and ad source'], ['max', 'AppLovin MAX', 'Mediation revenue, Google networks excluded'], ['firebase', 'Firebase / Google Analytics', 'Ad revenue cross-check, purchases and users']];
+const CONNECTORS = [['googleAds', 'Google Ads', 'Spend, campaigns and installs'], ['adMob', 'AdMob', 'Ad revenue by app, country and ad source'], ['max', 'AppLovin MAX', 'Mediation revenue, Google networks excluded'], ['firebase', 'Firebase / Google Analytics', 'Ad revenue cross-check, purchases, users and crashes'], ['engagement', 'Engagement (Firebase Analytics)', 'Players, sessions, play time and retention by version and country']];
 PAGES.connectors = {
   title: 'Connectors', sub: 'Where the numbers come from and when they last arrived', filters: false,
   render() {
@@ -379,6 +493,7 @@ Object.assign(ACTIONS, {
   series(el) { const off = state.chart.off, k = el.dataset.v; if (!off[k] && ['revenue', 'spend', 'profit'].filter(x => !off[x]).length === 1) return; off[k] = !off[k]; render(); },
   breakdown(el) { state.breakdown[el.dataset.page] = el.dataset.v; render(); },
   validatorView(el) { state.validatorView = el.dataset.v; render(); },
+  engBreakdown(el) { state.engBreakdown = el.dataset.v; render(); },
   saveView() { openModal('Save this view', field('Name', input('f-view', '')), '<button class="btn" data-act="closeModal">Cancel</button><button class="btn primary" data-act="saveViewOk">Save</button>'); },
   async saveViewOk() {
     const name = val('f-view'); if (!name) { toast('Give the view a name.', 'error'); return; }
@@ -402,6 +517,7 @@ Object.assign(ACTIONS, {
 Object.assign(CHANGES, {
   reportDim(el) { const r = state.report; r.dims = el.checked ? REPORT_DIMS.filter(d => r.dims.includes(d) || d === el.value) : r.dims.filter(d => d !== el.value); render(); },
   reportMetric(el) { const r = state.report; r.metrics = el.checked ? Object.keys(METRICS).filter(m => r.metrics.includes(m) || m === el.value) : r.metrics.filter(m => m !== el.value); render(); },
+  engMin(el) { state.engMin = Math.max(0, Number(el.value) || 0); render(); },
   timezone(el) { let ok = true; try { new Intl.DateTimeFormat('en', { timeZone: el.value }); } catch (_) { ok = false; } if (!ok || !el.value) { toast('That is not a timezone name. Try something like Asia/Karachi.', 'error'); return; } state.timezone = el.value; store.set('timezone', el.value); if (state.preset !== 'custom') setPreset(state.preset); render(); ensureRange(); }
 });
 
@@ -429,7 +545,7 @@ async function boot() {
   setPreset(PRESETS.some(p => p[0] === CFG.defaultRange) ? CFG.defaultRange : 'last30');
   if (DEMO) {
     const s = window.GLITCH_SAMPLE(todayIn(state.timezone), addDays);
-    D.games = s.games.map(normalizeGame); D.teams = s.teams; D.users = s.users.map(normalizeUser); D.rev = s.rev; D.spend = s.spend; D.fb = s.fb; D.crash = s.crash || []; D.sync = s.sync;
+    D.games = s.games.map(normalizeGame); D.teams = s.teams; D.users = s.users.map(normalizeUser); D.rev = s.rev; D.spend = s.spend; D.fb = s.fb; D.crash = s.crash || []; D.eng = s.eng || []; D.ret = s.ret || []; D.sync = s.sync;
     D.views = store.get('views', []); D.loaded = { start: s.start, end: s.end };
     me.email = D.users[0].email; me.name = D.users[0].name; me.role = 'Super Admin'; me.profile = D.users[0];
     dataChanged(); render(); return;

@@ -2,7 +2,7 @@
 'use strict';
 
 const NAV = [
-  { label: 'Analytics', items: [['dashboard', 'Dashboard'], ['revenue', 'Revenue'], ['spend', 'Spend'], ['profit', 'Profit & ROAS'], ['installs', 'Installs'], ['campaigns', 'Campaigns'], ['networks', 'Networks'], ['crashlytics', 'Crashlytics'], ['reports', 'Reports']] },
+  { label: 'Analytics', items: [['dashboard', 'Dashboard'], ['revenue', 'Revenue'], ['spend', 'Spend'], ['profit', 'Profit & ROAS'], ['installs', 'Installs'], ['campaigns', 'Campaigns'], ['networks', 'Networks'], ['engagement', 'Engagement'], ['crashlytics', 'Crashlytics'], ['reports', 'Reports']] },
   { label: 'Data', items: [['validator', 'Firebase check'], ['connectors', 'Connectors']] },
   { label: 'Management', items: [['games', 'Games', true], ['teams', 'Teams', true], ['users', 'Users', true], ['settings', 'Settings']] }
 ];
@@ -65,6 +65,9 @@ function filterDefs() {
       team: { label: 'Team', all: 'All teams', options: D.teams.filter(isActive).map(t => ({ v: t.id, l: t.name })) },
       game: { label: 'Game', all: 'All games', options: teamGames.map(g => ({ v: g.key, l: gameLabel(g.key) })) },
       platform: { label: 'Platform', all: 'All platforms', options: [{ v: 'Android', l: 'Android' }, { v: 'iOS', l: 'iOS' }] },
+      version: { label: 'App version', all: 'All versions', options: versionOptions(gs) },
+      region: { label: 'Region', all: 'All regions', options: [...new Set(Object.values(REGION_OF))].sort().concat('Other / unknown').map(r => ({ v: r, l: r })) },
+      tier: { label: 'Market tier', all: 'All tiers', options: ['Tier 1', 'Tier 2', 'Tier 3', 'Unknown'].map(t => ({ v: t, l: t + (t === 'Tier 1' ? ' (US, UK, W. Europe, JP, KR…)' : t === 'Tier 2' ? ' (S./E. Europe, Gulf, E. Asia…)' : t === 'Tier 3' ? ' (rest of world)' : '') })) },
       country: { label: 'Country', all: 'All countries', options: o.countries.map(c => ({ v: c, l: countryName(c) })) },
       revNetwork: { label: 'Revenue source', all: 'All sources', options: o.sources.map(s => ({ v: s, l: s })) },
       uaNetwork: { label: 'UA network', all: 'All UA networks', options: o.ua.map(s => ({ v: s, l: s })) },
@@ -85,7 +88,7 @@ function optionListHtml(key) {
   return opts.map(o => `<label><input type="checkbox" data-change="opt" data-key="${key}" value="${esc(o.v)}"${sel === null || sel.includes(o.v) ? ' checked' : ''}><span>${esc(o.l)}</span></label>`).join('');
 }
 function filtersHtml(only) {
-  const defs = filterDefs(), keys = FILTER_KEYS.filter(k => !only || only.includes(k));
+  const defs = filterDefs(), keys = FILTER_KEYS.filter(k => only ? only.includes(k) : k !== 'version');   // app version only applies to engagement data
   const open = state.openMenu;
   const dateBox = `<div class="filter${open === 'date' ? ' open' : ''}">
     <button class="filter-btn" data-act="menu" data-key="date" aria-expanded="${open === 'date'}"><span class="filter-label">Date range · ${esc(state.timezone)}</span><span class="filter-value">${esc(rangeLabel())} · ${esc(rangeText())}</span></button>
@@ -114,10 +117,18 @@ function afterFilterChange(key) {
   renderMemo.clear();
   const prune = k => { const sel = state.filters[k]; if (!sel) return; const ok = new Set(filterDefs()[k].options.map(o => o.v)); const next = sel.filter(v => ok.has(v)); state.filters[k] = next.length ? next : null; };
   if (key === 'team') { prune('game'); renderMemo.clear(); }
-  if (['team', 'game', 'platform'].includes(key)) prune('campaign');
+  if (['team', 'game', 'platform'].includes(key)) { prune('campaign'); prune('version'); }
   render();
 }
 async function rangeChanged() { state.openMenu = null; render(); await ensureRange(); }
+
+/* Versions seen for the selected games, newest first. */
+function versionOptions(gs) {
+  const seen = new Map();
+  D.eng.forEach(r => { if (gs.has(r.gameKey)) seen.set(r.version, (seen.get(r.version) || 0) + r.newUsers); });
+  D.crash.forEach(r => { if (gs.has(r.gameKey) && !seen.has(r.version)) seen.set(r.version, 0); });
+  return [...seen.keys()].sort((a, b) => compareVersions(b, a)).map(v => ({ v, l: v }));
+}
 
 /* ---------- charts ---------- */
 function niceTicks(min, max, n = 4) {
@@ -136,18 +147,20 @@ function drawLine(el, spec) {
   if (!n || !series.length) { el.innerHTML = '<p class="empty">No data for this selection.</p>'; return; }
   const W = Math.max(280, el.clientWidth || 720), H = el.clientHeight || 300, m = { l: 56, r: 16, t: 12, b: 28 };
   const pw = W - m.l - m.r, ph = H - m.t - m.b;
-  let lo = spec.fitY ? Infinity : 0, hi = spec.fitY ? -Infinity : 0; series.forEach(s => s.values.forEach(v => { if (v < lo) lo = v; if (v > hi) hi = v; }));
+  let lo = spec.fitY ? Infinity : 0, hi = spec.fitY ? -Infinity : 0; series.forEach(s => s.values.forEach(v => { if (!Number.isFinite(v)) return; if (v < lo) lo = v; if (v > hi) hi = v; }));
   if (spec.fitY) { const pad = Math.max((hi - lo) * 0.15, 0.05); lo -= pad; hi = spec.maxY != null ? Math.min(spec.maxY, hi + pad) : hi + pad; }
   if (hi === lo) hi = lo + 1;
   let ticks = niceTicks(lo, hi); if (spec.maxY != null) ticks = ticks.filter(t => t <= spec.maxY); const y0 = ticks[0], y1 = ticks[ticks.length - 1];
   const x = i => m.l + (n === 1 ? pw / 2 : i * pw / (n - 1)), y = v => m.t + ph - (v - y0) / (y1 - y0) * ph;
-  const every = Math.max(1, Math.ceil(n / Math.max(2, Math.floor(pw / 78))));
+  const every = n <= 8 ? 1 : Math.max(1, Math.ceil(n / Math.max(2, Math.floor(pw / 78))));
   let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">`;
   ticks.forEach(t => { svg += `<line class="${t === 0 ? 'zero' : 'grid'}" x1="${m.l}" x2="${W - m.r}" y1="${y(t)}" y2="${y(t)}"/><text class="axis-text" x="${m.l - 8}" y="${y(t) + 4}" text-anchor="end">${esc(spec.axisFmt(t))}</text>`; });
   for (let i = 0; i < n; i += every) svg += `<text class="axis-text" x="${x(i)}" y="${H - 8}" text-anchor="${i === 0 ? 'start' : i >= n - every && i === n - 1 ? 'end' : 'middle'}">${esc(spec.labels[i])}</text>`;
   series.forEach(s => {
-    if (n > 1) svg += `<path class="line" style="stroke:${s.color}" d="${s.values.map((v, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1)).join('')}"/>`;
-    svg += `<circle class="dot" style="fill:${s.color}" cx="${x(n - 1)}" cy="${y(s.values[n - 1])}" r="4"/>`;
+    let d = '', pen = false, lastI = -1;
+    s.values.forEach((v, i) => { if (!Number.isFinite(v)) { pen = false; return; } d += (pen ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1); pen = true; lastI = i; });
+    if (n > 1 && d) svg += `<path class="line" style="stroke:${s.color}" d="${d}"/>`;
+    if (lastI >= 0) svg += `<circle class="dot" style="fill:${s.color}" cx="${x(lastI)}" cy="${y(s.values[lastI])}" r="4"/>`;
   });
   svg += `<g class="hover" style="display:none"><line class="cross" y1="${m.t}" y2="${m.t + ph}"/>${series.map(s => `<circle class="dot" style="fill:${s.color}" r="4.5"/>`).join('')}</g></svg><div class="chart-tip" style="display:none"></div>`;
   el.innerHTML = svg;
@@ -156,13 +169,13 @@ function drawLine(el, spec) {
   const show = i => {
     cur = Math.max(0, Math.min(n - 1, i));
     hover.style.display = ''; cross.setAttribute('x1', x(cur)); cross.setAttribute('x2', x(cur));
-    dots.forEach((d, k) => { d.setAttribute('cx', x(cur)); d.setAttribute('cy', y(series[k].values[cur])); });
+    dots.forEach((d, k) => { const v = series[k].values[cur]; d.style.display = Number.isFinite(v) ? '' : 'none'; if (Number.isFinite(v)) { d.setAttribute('cx', x(cur)); d.setAttribute('cy', y(v)); } });
     tip.textContent = '';
     const head = document.createElement('b'); head.textContent = (spec.tipLabels || spec.labels)[cur]; tip.appendChild(head);
     series.forEach(s => {
       const row = document.createElement('div'), name = document.createElement('span'), key = document.createElement('i'), val = document.createElement('strong');
       key.className = 'key'; key.style.setProperty('--k', s.color); name.appendChild(key); name.appendChild(document.createTextNode(s.name));
-      val.textContent = spec.fmt(s.values[cur]); row.appendChild(name); row.appendChild(val); tip.appendChild(row);
+      val.textContent = Number.isFinite(s.values[cur]) ? spec.fmt(s.values[cur]) : 'not enough days yet'; row.appendChild(name); row.appendChild(val); tip.appendChild(row);
     });
     tip.style.display = '';
     const left = x(cur) / W * el.clientWidth, tw = tip.offsetWidth;

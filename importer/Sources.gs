@@ -232,3 +232,76 @@ function importCrashes_(reg, propertyId, start, end, crash) {
     dimensionFilter: { filter: { fieldName: 'eventName', stringFilter: { matchType: 'EXACT', value: 'app_exception' } } } });
   (events.rows || []).forEach(function (r) { const o = slot(r); if (!o) return; o[3] += Number(r.metricValues[0].value) || 0; });
 }
+
+/* ---------- Engagement (Firebase / Google Analytics) ---------- */
+const RETENTION_DAYS_ = [1, 3, 7, 14, 30];
+function ymdCompact_(iso) { return iso.replace(/-/g, ''); }
+function isoFromCompact_(raw) { raw = String(raw || ''); return raw.slice(0, 4) + '-' + raw.slice(4, 6) + '-' + raw.slice(6, 8); }
+/** Every row of a runReport, following the 100,000-row pages. */
+function ga4Rows_(propertyId, body) {
+  const url = 'https://analyticsdata.googleapis.com/v1beta/properties/' + propertyId + ':runReport', out = [], limit = 100000;
+  for (let offset = 0; ; offset += limit) {
+    const res = googleFetch_(url, 'post', Object.assign({}, body, { limit: String(limit), offset: String(offset) }));
+    (res.rows || []).forEach(function (r) { out.push(r); });
+    if (!res.rows || res.rows.length < limit) break;
+  }
+  return out;
+}
+/**
+ * Daily engagement and install-cohort retention by game, app version and country.
+ *   eng            on the activity day:  [version, country, activeUsers, newUsers, sessions, engagementSeconds, engagedSessions]
+ *   r1 r3 r7 r14 r30 on the install day: [version, country, usersActiveOnDayN]
+ * Retention for install day I and day N is r<N> / newUsers of day I.
+ */
+function importEngagement_(reg, start, end) {
+  const eng = {}, ret = {}, failed = []; let props = ga4Properties_(), records = 0;
+  const gameOf = function (streamId) { return reg.byStream[String(streamId || '')]; };
+  const add = function (bucket, id, key, row, sumFrom) {
+    const doc = bucket[id] || (bucket[id] = {}), cur = doc[key];
+    if (!cur) { doc[key] = row; return; }
+    for (let i = sumFrom; i < row.length; i++) cur[i] += row[i];
+  };
+  props.forEach(function (prop) {
+    try {
+      ga4Rows_(prop.id, {
+        dateRanges: [{ startDate: start, endDate: end }],
+        dimensions: [{ name: 'date' }, { name: 'streamId' }, { name: 'appVersion' }, { name: 'countryId' }],
+        metrics: [{ name: 'activeUsers' }, { name: 'newUsers' }, { name: 'sessions' }, { name: 'userEngagementDuration' }, { name: 'engagedSessions' }]
+      }).forEach(function (r) {
+        const d = r.dimensionValues, m = r.metricValues.map(function (x) { return Number(x.value) || 0; }), g = gameOf(d[1].value);
+        if (!g) return;
+        const v = d[2].value || '(not set)', c = /^[A-Z]{2}$/.test(d[3].value) ? d[3].value : 'ZZ';
+        add(eng, isoFromCompact_(d[0].value) + '|' + g.gameKey, v + '|' + c, [v, c, m[0], m[1], m[2], Math.round(m[3]), m[4]], 2);
+      });
+      // retention: for each activity day D, users whose first session was D-N
+      eachDay_(start, end).forEach(function (day) {
+        const installs = RETENTION_DAYS_.map(function (n) { return ymdCompact_(addDays_(day, -n)); });
+        ga4Rows_(prop.id, {
+          dateRanges: [{ startDate: day, endDate: day }],
+          dimensions: [{ name: 'firstSessionDate' }, { name: 'streamId' }, { name: 'appVersion' }, { name: 'countryId' }],
+          metrics: [{ name: 'activeUsers' }],
+          dimensionFilter: { filter: { fieldName: 'firstSessionDate', inListFilter: { values: installs } } }
+        }).forEach(function (r) {
+          const d = r.dimensionValues, g = gameOf(d[1].value); if (!g) return;
+          const install = isoFromCompact_(d[0].value), n = Math.round((new Date(day + 'T00:00:00Z') - new Date(install + 'T00:00:00Z')) / 86400000);
+          if (RETENTION_DAYS_.indexOf(n) < 0) return;
+          const v = d[2].value || '(not set)', c = /^[A-Z]{2}$/.test(d[3].value) ? d[3].value : 'ZZ';
+          add(ret, install + '|' + g.gameKey + '|r' + n, v + '|' + c, [v, c, Number(r.metricValues[0].value) || 0], 2);
+        });
+      });
+    } catch (e) { failed.push(prop.id + ' (' + String(e.message || e).slice(0, 90) + ')'); }
+  });
+  if (props.length && failed.length === props.length) throw new Error('No Analytics property could be read. First error: ' + failed[0]);
+  const now = new Date().toISOString(), writes = [];
+  Object.keys(eng).forEach(function (id) {
+    const p = id.split('|'), rows = Object.keys(eng[id]).map(function (k) { return eng[id][k]; }); records += rows.length;
+    writes.push(fsWrite_('daily/' + p[0] + '_' + p[1], { date: p[0], gameKey: p[1], updatedAt: now, eng: packRows_(rows, 1, 2, 2) }, true));
+  });
+  Object.keys(ret).forEach(function (id) {
+    const p = id.split('|'), rows = Object.keys(ret[id]).map(function (k) { return ret[id][k]; }), data = { date: p[0], gameKey: p[1] };
+    data[p[2]] = packRows_(rows, 1, 2, 2); records += rows.length;
+    writes.push(fsWrite_('daily/' + p[0] + '_' + p[1], data, true));
+  });
+  fsCommit_(writes);
+  return { records: records, note: props.length + ' Analytics properties read' + (failed.length ? '. ' + failed.length + ' could not be read: ' + failed.slice(0, 2).join('; ') : '') };
+}

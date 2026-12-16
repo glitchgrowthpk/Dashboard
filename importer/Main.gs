@@ -12,7 +12,8 @@ const SOURCES_ = [
   { id: 'adMob', name: 'AdMob', on: function () { return !!CONFIG.ADMOB_PUBLISHER_ID; }, run: importAdMob_ },
   { id: 'max', name: 'AppLovin MAX', on: function () { return !!PropertiesService.getScriptProperties().getProperty('MAX_REPORT_KEY'); }, run: importMax_ },
   { id: 'googleAds', name: 'Google Ads', on: function () { return (CONFIG.GOOGLE_ADS_CUSTOMER_IDS || []).length > 0; }, run: importGoogleAds_ },
-  { id: 'firebase', name: 'Firebase / Google Analytics', on: ga4Enabled_, run: importGa4_ }
+  { id: 'firebase', name: 'Firebase / Google Analytics', on: ga4Enabled_, run: importGa4_ },
+  { id: 'engagement', name: 'Engagement (Firebase Analytics)', on: ga4Enabled_, run: importEngagement_ }
 ];
 
 function checkConfig_() {
@@ -53,7 +54,7 @@ function backfill() {
   let cursor = props.getProperty('BACKFILL_CURSOR') || addDays_(today, -Math.max(1, CONFIG.BACKFILL_DAYS));
   ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'backfill') ScriptApp.deleteTrigger(t); });
   while (cursor <= today) {
-    const end = addDays_(cursor, 6) > today ? today : addDays_(cursor, 6);
+    const end = addDays_(cursor, 3) > today ? today : addDays_(cursor, 3);
     importRange_(cursor, end);
     cursor = addDays_(end, 1);
     props.setProperty('BACKFILL_CURSOR', cursor);
